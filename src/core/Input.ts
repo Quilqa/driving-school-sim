@@ -16,6 +16,7 @@ export interface InputState {
   toggleSeatbelt: boolean; // edge-triggered
   toggleEngine: boolean; // edge-triggered
   cycleCamera: boolean; // edge-triggered
+  toggleMap: boolean; // edge-triggered (top-down overview)
   look: number; // -1 left, 0 centre, 1 right, special: 2 = back
   resetLook: boolean;
   toggleHelp: boolean;
@@ -36,6 +37,7 @@ interface ActionMaps {
   seatbelt: readonly string[];
   engine: readonly string[];
   cycleCamera: readonly string[];
+  toggleMap: readonly string[];
   lookLeft: readonly string[];
   lookRight: readonly string[];
   lookBack: readonly string[];
@@ -132,6 +134,7 @@ export class KeyboardInput {
       toggleSeatbelt: this.anyPressed(m.seatbelt),
       toggleEngine: this.anyPressed(m.engine),
       cycleCamera: this.anyPressed(m.cycleCamera),
+      toggleMap: this.anyPressed(m.toggleMap),
       look,
       resetLook: this.anyPressed(m.resetLook),
       toggleHelp: this.anyPressed(m.toggleHelp),

@@ -119,8 +119,11 @@ export class VehicleDynamics {
 
     const steerRate = cmd.steer === 0 ? cfg.steerReturn : cfg.steerSpeed;
     s.steerAngle = approach(s.steerAngle, this.steerTarget, steerRate * dt);
-    // Reverse steering feels mirrored when backing up.
-    const effectiveSteer = s.speed < -0.1 ? -s.steerAngle : s.steerAngle;
+    // NOTE: do NOT mirror the steer angle when reversing. In the kinematic
+    // bicycle model the signed speed `v` already carries the direction, so
+    // steering right makes the nose go right in Drive and the tail go right in
+    // Reverse — exactly like a real car (top of the wheel and top of the boot
+    // move the same way). Mirroring delta here double-negates and flips it.
 
     // --- Longitudinal forces (all in Newtons) -----------------------------
     let driveForce = 0;
@@ -188,13 +191,13 @@ export class VehicleDynamics {
     s.speed = clamp(s.speed, -cfg.maxSpeedReverse * 1.05, cfg.maxSpeedForward * 1.05);
 
     // --- Kinematic bicycle integration -------------------------------------
-    // Use the rear-axle-centred kinematic model: beta slip angle is small at
-    // training speeds, so we keep it simple and stable.
+    // Rear-axle-centred kinematic model. The signed speed `v` makes the heading
+    // rate flip naturally between Drive and Reverse, so the same steering input
+    // turns the nose right in D and the tail right in R (real-car behaviour).
     const v = s.speed;
-    const delta = effectiveSteer;
-    // Negated so that steering right (D) curves the car to the driver's right in
-    // Drive. With this sign the reverse case (mirrored via `effectiveSteer`)
-    // stays the natural opposite, matching real-car behaviour.
+    const delta = s.steerAngle;
+    // Negated so that steering right (delta > 0) curves the car to the driver's
+    // right in Drive with the +Z-forward / heading-from-+Z convention above.
     const angularVel = -(v / cfg.wheelBase) * Math.tan(delta);
     s.heading += angularVel * dt;
 

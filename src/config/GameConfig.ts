@@ -6,8 +6,8 @@
 /** Logical gear selection for the automatic transmission FSM (TRD §3.3). */
 export type Gear = 'P' | 'R' | 'N' | 'D';
 
-/** Camera rig modes (TRD §5). */
-export type CameraMode = 'first' | 'third';
+/** Camera rig modes (TRD §5). `map` is a top-down overview of the whole lot. */
+export type CameraMode = 'first' | 'third' | 'map';
 
 /** Semantic road-sign types (TRD §6.3). Decorative in MVP, semantic for future scoring. */
 export type SignType =
@@ -79,6 +79,7 @@ export const CONFIG = {
       seatbelt: ['KeyB'],
       engine: ['KeyE'],
       cycleCamera: ['KeyC'],
+      toggleMap: ['KeyM'],
       lookLeft: ['KeyQ'],
       lookRight: ['KeyX'],
       lookBack: ['KeyV'],

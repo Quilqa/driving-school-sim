@@ -24,6 +24,7 @@ const FORWARD_FIX = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math
  */
 export class CameraRig {
   mode: CameraMode = 'first';
+  private prevMode: CameraMode = 'third';
   private headYaw = 0;
   private headPitch = 0;
   private headYawTarget = 0;
@@ -106,7 +107,18 @@ export class CameraRig {
   }
 
   cycleMode(): void {
+    if (this.mode === 'map') return; // leave map via toggleMap, not the C key
     this.mode = this.mode === 'first' ? 'third' : 'first';
+  }
+
+  /** Toggle the top-down map overview, remembering the driving camera. */
+  toggleMap(): void {
+    if (this.mode === 'map') {
+      this.mode = this.prevMode;
+    } else {
+      this.prevMode = this.mode;
+      this.mode = 'map';
+    }
   }
 
   /** Set head-look intent. `look` encodes direction; see {@link InputState}. */
@@ -143,14 +155,29 @@ export class CameraRig {
 
     // Hide the player's own bodywork in first-person so the camera (which sits
     // inside the solid chassis box) sees a clean view out instead of the dark
-    // cabin interior. It reappears in the chase camera.
+    // cabin interior. It reappears in the chase + map cameras.
     car.root.visible = this.mode !== 'first';
 
+    if (this.mode === 'map') {
+      this.updateMap();
+      return;
+    }
+    // Restore world-up for the perspective driving cameras (map flips it).
+    this.camera.up.set(0, 1, 0);
     if (this.mode === 'first') {
       this.updateFirst(car);
     } else {
       this.updateThird(car, realDt);
     }
+  }
+
+  /** Top-down overview of the whole lot (north = -Z up). Wheel zoom adjusts height. */
+  private updateMap(): void {
+    this.setFov(CONFIG.camera.fov);
+    const h = clamp(190 / this.zoom, 90, 320);
+    this.camera.position.set(0, h, 0.001);
+    this.camera.up.set(0, 0, -1);
+    this.camera.lookAt(0, 0, 0);
   }
 
   private updateFirst(car: PlayerCar): void {

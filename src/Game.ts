@@ -194,6 +194,7 @@ export class Game {
 
     // Handle camera/help actions (edge-triggered).
     if (input.cycleCamera) this.rig.cycleMode();
+    if (input.toggleMap) this.rig.toggleMap();
     if (input.resetLook) this.rig.resetLook();
     else this.rig.setLook(input.look);
     if (input.toggleHelp) useHud.getState().set({ showHelp: !useHud.getState().showHelp });

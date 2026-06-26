@@ -106,7 +106,7 @@ export class HUD {
     // --- Tip ---
     const tip = document.createElement('div');
     tip.className = 'hud-tip';
-    tip.textContent = 'H — подсказка по управлению · C — смена камеры';
+    tip.textContent = 'H — подсказка · C — камера · M — карта';
     this.root.appendChild(tip);
     this.tipEl = tip;
 
@@ -151,6 +151,7 @@ export class HUD {
       ['Ремень безопасности', 'B'],
       ['Двигатель старт/стоп', 'E'],
       ['Камера 1-е / 3-е лицо', 'C'],
+      ['Вид сверху (карта)', 'M'],
       ['Осмотр влево / вправо', 'Q / X'],
       ['Посмотреть назад', 'V'],
       ['Центровка взгляда', 'Z'],

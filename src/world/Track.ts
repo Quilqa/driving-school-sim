@@ -15,55 +15,63 @@ import { MeshFactory } from '../render/MeshFactory';
 import type { CircleCollider } from '../physics/Collision';
 
 /**
- * The driving-school autodrome (PRD §5.3) — modelled on the reference training
- * ground map: one big paved lot with a perimeter driving lane plus a set of
- * exercise stations laid out by region:
+ * The driving-school autodrome (PRD §5.3), modelled on the reference map.
  *
- *   top-left   — serpentine (змейка)
- *   top        — start straight with stations 1–3
- *   top-right  — diagonal (45°) parking bays
- *   right      — perpendicular parking + roundabout
- *   centre     — crossroads with pedestrian crossings (station 5)
- *   bottom-left— slalom cones (stations 6, 8, 9)
- *   bottom-mid — garage / box parking
+ * Design: a GRASS field base with a single-shade ASPHALT network laid on top —
+ * a perimeter loop, a central 4-way crossroads and four quadrant pads for the
+ * exercise zones. Because every paved piece shares one material, overlaps are
+ * invisible (no z-fighting / shade seams), and the grass simply shows through
+ * the gaps between pads and roads — curbed verges exactly like the real ground.
  *
- * Everything is painted/curbed onto the flat lot; grass islands break up the
- * tarmac the same way the map does. Numbered pins mark the 11 stations.
- *
- * Coordinate convention matches the rest of the sim: car forward is +Z, the
- * lot's long axis is X. World maps loosely to the image with +Z pointing "down".
+ * Layout (top-down, north = -Z):
+ *   perimeter      loop road (main circuit / NPC path)
+ *   centre         crossroads with crossings (station 5)
+ *   top-left       serpentine (змейка)
+ *   top-right      diagonal parking + perpendicular parking (station 10)
+ *   bottom-left    slalom + parallel parking
+ *   bottom-right   garage boxes + roundabout (station 7)
  */
 
-// --- lot + lane geometry ----------------------------------------------------
-const LOT_HX = 98; // half-width of the paved lot (X)
-const LOT_HZ = 52; // half-depth of the paved lot (Z)
-const LANE_HX = 82; // perimeter lane half-extents
-const LANE_HZ = 42;
-const LANE_R = 14; // lane corner radius
-const LANE_HALF = 4; // half lane width (≈8 m lane)
+const LANE_HX = 80;
+const LANE_HZ = 40;
+const LANE_R = 13;
+const PHALF = 6; // perimeter road half-width
+const AHALF = 6; // avenue half-width
+const BOX = 9; // half-size of the open crossroads box
+
+const Y_GRASS = 0.012;
+const Y_MARK = 0.02;
+const Y_ZEBRA = 0.025;
+const Y_ARROW = 0.03;
+
+const ROUNDABOUT = { x: 64, z: 18, r: 6 };
+
+// Quadrant pads: [cx, cz, halfW, halfD]
+const PAD_TL: Pad = [-42, -21, 28, 11];
+const PAD_TR: Pad = [42, -21, 28, 11];
+const PAD_BL: Pad = [-42, 21, 28, 11];
+const PAD_BR: Pad = [32, 21, 21, 11];
+type Pad = [number, number, number, number];
 
 export class Track {
   readonly root = new Group();
-  /** Perimeter driving lane centreline, clockwise (NPC + traffic path). */
   readonly centerline: Vector3[] = [];
-  /** Solid obstacles the player car collides with. */
   readonly colliders: CircleCollider[] = [];
   private readonly factory: MeshFactory;
 
-  // shared materials
-  private readonly white = matte(0xf2f2ee, 0.75);
-  private readonly yellow = matte(0xf2c20a, 0.7);
-  private readonly islandGreen = matte(0x3f7d3a, 0.95);
+  private readonly asphalt = makeAsphalt();
+  private readonly white = matte(0xece9df, 0.7);
+  private readonly curbMat = matte(0xc8ced5, 0.8);
+  private readonly islandGreen = matte(0x4a8b41, 0.95);
 
   constructor(factory: MeshFactory) {
     this.factory = factory;
 
     this.buildGround();
-    this.buildLot();
-    this.buildPerimeterLane();
-    this.buildGrassIslands();
-    this.buildStartStraight();
+    this.buildAsphalt();
+    this.buildPerimeter();
     this.buildCrossroads();
+    this.buildVerges();
     this.buildSerpentine();
     this.buildDiagonalParking();
     this.buildPerpendicularParking();
@@ -76,224 +84,192 @@ export class Track {
   }
 
   // ===========================================================================
-  // Surfaces
+  // Base surfaces
   // ===========================================================================
 
   private buildGround(): void {
-    const tex = makeNoiseTexture(0x4f7a3a, 0x3c5f2d);
+    const tex = makeNoiseTexture(0x53803d, 0x3f6630);
     tex.wrapS = tex.wrapT = RepeatWrapping;
-    tex.repeat.set(80, 80);
-    const ground = new Mesh(
-      new PlaneGeometry(460, 460),
-      new MeshStandardMaterial({ map: tex, roughness: 1 }),
-    );
+    tex.repeat.set(70, 70);
+    const ground = new Mesh(new PlaneGeometry(420, 320), new MeshStandardMaterial({ map: tex, roughness: 1 }));
     ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -0.04;
+    ground.position.y = -0.05;
     ground.receiveShadow = true;
     this.root.add(ground);
   }
 
-  private buildLot(): void {
-    const tex = makeNoiseTexture(0x33373d, 0x2a2d32);
-    tex.wrapS = tex.wrapT = RepeatWrapping;
-    tex.repeat.set(70, 40);
-    const lot = new Mesh(
-      new PlaneGeometry(LOT_HX * 2, LOT_HZ * 2),
-      new MeshStandardMaterial({ map: tex, roughness: 0.96 }),
-    );
-    lot.rotation.x = -Math.PI / 2;
-    lot.position.y = 0;
-    lot.receiveShadow = true;
-    this.root.add(lot);
-
-    // Painted lot border line.
-    this.paintPath(roundedRect(LOT_HX - 1.5, LOT_HZ - 1.5, 6), 0.25, this.white, 0.02);
-  }
-
-  private buildGrassIslands(): void {
-    // Infield greens roughly where the map shows grass between exercise zones.
-    const islands: Array<[number, number, number, number]> = [
-      // x, z, halfW, halfD
-      [-62, -24, 16, 9], // top-left serpentine infield
-      [-30, -22, 8, 7],
-      [-58, 26, 12, 9], // bottom-left slalom infield
-      [-30, 30, 9, 8],
-      [22, -2, 10, 6], // central island by the crossroads
-    ];
-    for (const [x, z, hw, hd] of islands) {
-      this.grassPatch(x, z, hw, hd);
-    }
+  /** All paved surfaces, one shared material so overlaps never show. */
+  private buildAsphalt(): void {
+    // Perimeter ring.
+    this.ribbon(roundedRect(LANE_HX, LANE_HZ, LANE_R), PHALF);
+    // Central avenues (cross at origin).
+    this.slab(0, 0, LANE_HX - PHALF, AHALF); // horizontal
+    this.slab(0, 0, AHALF, LANE_HZ - PHALF); // vertical
+    // Quadrant pads.
+    for (const [cx, cz, hw, hd] of [PAD_TL, PAD_TR, PAD_BL, PAD_BR]) this.slab(cx, cz, hw, hd);
+    // Roundabout band + connector up to the horizontal avenue.
+    this.disc(ROUNDABOUT.x, ROUNDABOUT.z, ROUNDABOUT.r + AHALF + 1);
+    this.slab(ROUNDABOUT.x, 9, AHALF, 6);
   }
 
   // ===========================================================================
-  // Perimeter driving lane (NPC path)
+  // Road markings
   // ===========================================================================
 
-  private buildPerimeterLane(): void {
+  private buildPerimeter(): void {
     const center = roundedRect(LANE_HX, LANE_HZ, LANE_R);
     this.centerline.push(...center);
+    this.paintPath(roundedRect(LANE_HX + PHALF, LANE_HZ + PHALF, LANE_R + PHALF), 0.24, this.white, Y_MARK);
+    this.paintPath(roundedRect(LANE_HX - PHALF, LANE_HZ - PHALF, LANE_R - PHALF), 0.24, this.white, Y_MARK);
+    this.paintDashed(center, 0.18, this.white, Y_MARK, 2.6, 3.0);
 
-    // Lane edge lines (solid) + dashed centreline.
-    this.paintPath(roundedRect(LANE_HX + LANE_HALF, LANE_HZ + LANE_HALF, LANE_R + LANE_HALF), 0.25, this.white, 0.021);
-    this.paintPath(roundedRect(LANE_HX - LANE_HALF, LANE_HZ - LANE_HALF, LANE_R - LANE_HALF), 0.25, this.white, 0.021);
-    this.paintDashed(center, 0.2, this.yellow, 0.022, 1.6, 1.8);
-  }
-
-  // ===========================================================================
-  // Stations / zones
-  // ===========================================================================
-
-  private buildStartStraight(): void {
-    // Start/finish bar + a couple of crossings on the top straight (z=-LANE_HZ).
-    const z = -LANE_HZ;
-    this.crosswalk(-20, z, 8, Math.PI / 2);
-    this.stopLine(-26, z, 8, Math.PI / 2);
+    const n = center.length;
+    for (let k = 0; k < 8; k++) {
+      const i = Math.floor((k + 0.5) * (n / 8)) % n;
+      const a = center[i];
+      const b = center[(i + 2) % n];
+      this.arrow((a.x + b.x) / 2, (a.z + b.z) / 2, Math.atan2(b.z - a.z, b.x - a.x));
+    }
   }
 
   private buildCrossroads(): void {
-    // Central crossroads (station 5): two crossings forming an intersection.
-    this.crosswalk(-2, -10, 8, 0);
-    this.crosswalk(-2, 6, 8, 0);
-    this.crosswalk(-12, -2, 8, Math.PI / 2);
-    this.crosswalk(8, -2, 8, Math.PI / 2);
-    // central stop lines
-    this.stopLine(-2, -15, 8, 0);
-    this.stopLine(13, -2, 8, Math.PI / 2);
+    const innerX = LANE_HX - PHALF;
+    const innerZ = LANE_HZ - PHALF;
+    // Avenue edge lines, broken around the central box.
+    this.edges(-innerX, 0, -BOX, 0, AHALF);
+    this.edges(BOX, 0, innerX, 0, AHALF);
+    this.edges(0, -innerZ, 0, -BOX, AHALF);
+    this.edges(0, BOX, 0, innerZ, AHALF);
+    this.dash(-innerX, 0, -BOX, 0);
+    this.dash(BOX, 0, innerX, 0);
+    this.dash(0, -innerZ, 0, -BOX);
+    this.dash(0, BOX, 0, innerZ);
+
+    // Crossings + stop bars (station 5).
+    this.crosswalk(0, -BOX, AHALF * 2 - 1, 0);
+    this.crosswalk(0, BOX, AHALF * 2 - 1, 0);
+    this.crosswalk(-BOX, 0, AHALF * 2 - 1, Math.PI / 2);
+    this.crosswalk(BOX, 0, AHALF * 2 - 1, Math.PI / 2);
+    this.stopBar(0, -BOX - 1.4, AHALF - 0.5, 0);
+    this.stopBar(BOX + 1.4, 0, AHALF - 0.5, Math.PI / 2);
+
+    // Start bar + crossing on the top straight.
+    this.lineSeg(-30, -LANE_HZ - PHALF + 0.6, -30, -LANE_HZ + PHALF - 0.6, 0.7, this.white);
+    this.crosswalk(-20, -LANE_HZ, PHALF * 2 - 1.5, Math.PI / 2);
   }
 
+  /** Decorative curbs lining the grass verges that frame the central avenues. */
+  private buildVerges(): void {
+    for (const [cx, cz, hw, hd] of [PAD_TL, PAD_TR, PAD_BL, PAD_BR]) {
+      const innerX = cx > 0 ? cx - hw : cx + hw; // edge facing the vertical avenue
+      const innerZ = cz > 0 ? cz - hd : cz + hd; // edge facing the horizontal avenue
+      this.curbLine(innerX, cz - hd, innerX, cz + hd);
+      this.curbLine(cx - hw, innerZ, cx + hw, innerZ);
+    }
+  }
+
+  // ===========================================================================
+  // Exercise zones (markings on the pads)
+  // ===========================================================================
+
   private buildSerpentine(): void {
-    // Painted serpentine lane (top-left) + cone gates to weave through.
-    const pts: Vector3[] = [];
-    const baseX = -86;
-    const amp = 9;
-    for (let i = 0; i <= 24; i++) {
-      const t = i / 24;
-      const x = baseX + t * 40; // -86 .. -46
-      const z = -30 + Math.sin(t * Math.PI * 2.2) * amp;
-      pts.push(new Vector3(x, 0, z));
+    const [cx, cz, hw] = PAD_TL;
+    const x0 = cx - hw + 4;
+    const x1 = cx + hw - 4;
+    const amp = 6.5;
+    const halfW = 3.2;
+    const segs = 48;
+    const center: Vector3[] = [];
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      center.push(new Vector3(x0 + (x1 - x0) * t, 0, cz + Math.sin(t * Math.PI * 2) * amp));
     }
-    this.paintPath(pts, 0.2, this.white, 0.02, true);
-    // Cones marking the gates.
-    for (let i = 2; i < pts.length; i += 4) {
-      const p = pts[i];
-      this.cone(p.x, p.z - 2.4);
-      this.cone(p.x, p.z + 2.4);
-    }
+    this.offsetLine(center, halfW);
+    this.offsetLine(center, -halfW);
+    for (let i = 5; i < center.length; i += 8) this.cone(center[i].x, center[i].z);
   }
 
   private buildDiagonalParking(): void {
-    // 45° echelon parking, top-right (x 46..86, z ≈ -46..-30).
-    const mat = this.white;
-    const angle = Math.PI / 4;
-    const slotW = 3.0;
-    const slotL = 5.4;
-    const z = -42;
-    for (let i = 0; i < 7; i++) {
-      const x = 48 + i * 5.2;
-      // each bay = two side lines drawn at 45°.
-      for (const off of [-slotW / 2, slotW / 2]) {
-        this.lineSeg(
-          x + off,
-          z + slotL / 2,
-          x + off + Math.cos(angle) * slotL,
-          z + slotL / 2 - Math.sin(angle) * slotL,
-          0.18,
-          mat,
-        );
-      }
+    const [cx, cz, hw, hd] = PAD_TR;
+    const z = cz - hd + 4;
+    const count = 8;
+    const pitch = 4.6;
+    const slot = 5.0;
+    const a = Math.PI / 4;
+    const xStart = cx - hw + 4;
+    this.lineSeg(xStart - 2, z, xStart + (count - 1) * pitch + 3.5, z, 0.2, this.white);
+    for (let i = 0; i < count; i++) {
+      const x = xStart + i * pitch;
+      this.lineSeg(x, z, x + Math.cos(a) * slot, z + Math.sin(a) * slot, 0.16, this.white);
     }
   }
 
   private buildPerpendicularParking(): void {
-    // Perpendicular bays on the right (near station 10).
-    const cx = 76;
-    const startZ = -14;
-    for (let i = 0; i < 4; i++) {
-      this.paintBay(cx, startZ + i * 3.0, 2.7, 5.2, 0);
-    }
+    // Vertical row of bays on the right edge of the top-right pad (station 10).
+    const [cx, , hw] = PAD_TR;
+    const x = cx + hw - 4;
+    for (let i = 0; i < 5; i++) this.paintBay(x, -30 + i * 3.0, 6.5, 2.7, Math.PI / 2);
   }
 
   private buildParallelParking(): void {
-    // Parallel-parking pocket along the bottom lane (station near 6).
-    const z = LANE_HZ - LANE_HALF - 3.2;
-    const startX = -6;
-    for (let i = 0; i < 3; i++) {
-      this.paintBay(startX + i * 6.4, z, 6.0, 2.6, 0);
-    }
+    const [cx, cz, hw, hd] = PAD_BL;
+    const z = cz + hd - 2.2;
+    for (let i = 0; i < 3; i++) this.paintBay(cx - hw + 6 + i * 7.2, z, 6.4, 2.6, 0);
   }
 
   private buildGarageBoxes(): void {
-    // Garage / box-parking comb (bottom-mid, x 4..40, z 16..40).
-    const baseX = 6;
-    const baseZ = 30;
-    const boxW = 3.0;
+    const [cx, cz, hw] = PAD_BR;
+    const boxW = 3.2;
     const boxD = 6.0;
-    for (let i = 0; i < 6; i++) {
-      const x = baseX + i * 5.4;
-      // painted bay floor outline
+    const baseX = cx - hw + 4;
+    const baseZ = cz + 1;
+    for (let i = 0; i < 5; i++) {
+      const x = baseX + i * 5.6;
       this.paintBay(x, baseZ, boxW, boxD, 0);
-      // curb side walls (the comb teeth)
-      for (const off of [-boxW / 2 - 0.6, boxW / 2 + 0.6]) {
-        this.curb(x + off, baseZ, 0.4, boxD, 0);
-        this.colliders.push({ x: x + off, z: baseZ, radius: 0.5 });
-        this.colliders.push({ x: x + off, z: baseZ - boxD / 2 + 1, radius: 0.5 });
-        this.colliders.push({ x: x + off, z: baseZ + boxD / 2 - 1, radius: 0.5 });
+      for (const off of [-boxW / 2 - 0.7, boxW / 2 + 0.7]) {
+        this.curb(x + off, baseZ, 0.4, boxD, true);
       }
-      // back wall
-      this.curb(x, baseZ - boxD / 2 - 0.3, boxW + 1.4, 0.4, 0);
+      this.curb(x, baseZ + boxD / 2 + 0.3, boxW + 1.8, 0.4, false);
     }
   }
 
   private buildSlalom(): void {
-    // Slalom cone line (bottom-left, stations 6/8/9 area).
+    const [cx, cz, hw] = PAD_BL;
     let i = 0;
-    for (let x = -80; x <= -34; x += 6) {
-      const z = 40 + (i % 2 === 0 ? -1.6 : 1.6);
-      this.cone(x, z);
+    for (let x = cx - hw + 5; x <= cx + hw - 5; x += 6.5) {
+      this.cone(x, cz - 4 + (i % 2 === 0 ? -1.6 : 1.6));
       i++;
     }
   }
 
   private buildRoundabout(): void {
-    // Roundabout (right side, station 7) — grass island + curb ring + dashed ring.
-    const cx = 66;
-    const cz = 8;
-    const islandR = 6;
-
-    const island = new Mesh(
-      new CircleGeometry(islandR, 32),
-      this.islandGreen,
-    );
+    const { x: cx, z: cz, r } = ROUNDABOUT;
+    const island = new Mesh(new CircleGeometry(r, 36), this.islandGreen);
     island.rotation.x = -Math.PI / 2;
-    island.position.set(cx, 0.015, cz);
+    island.position.set(cx, Y_GRASS, cz);
     island.receiveShadow = true;
     this.root.add(island);
-
-    const curb = new Mesh(
-      new TorusGeometry(islandR + 0.25, 0.22, 8, 36),
-      matte(0xcfcfcf, 0.85),
-    );
+    const curb = new Mesh(new TorusGeometry(r + 0.3, 0.25, 8, 40), this.curbMat);
     curb.rotation.x = -Math.PI / 2;
     curb.position.set(cx, 0.12, cz);
     this.root.add(curb);
 
-    // Dashed lane ring around the island.
-    const ringPts: Vector3[] = [];
-    for (let a = 0; a <= Math.PI * 2 + 0.01; a += Math.PI / 24) {
-      ringPts.push(new Vector3(cx + Math.cos(a) * (islandR + 5), 0, cz + Math.sin(a) * (islandR + 5)));
+    const edge: Vector3[] = [];
+    const dash: Vector3[] = [];
+    for (let aa = 0; aa <= Math.PI * 2 + 0.01; aa += Math.PI / 32) {
+      edge.push(new Vector3(cx + Math.cos(aa) * (r + AHALF + 1), 0, cz + Math.sin(aa) * (r + AHALF + 1)));
+      dash.push(new Vector3(cx + Math.cos(aa) * (r + AHALF / 2), 0, cz + Math.sin(aa) * (r + AHALF / 2)));
     }
-    this.paintDashed(ringPts, 0.2, this.white, 0.02, 1.4, 1.4);
-
-    // The island itself is a solid obstacle.
-    this.colliders.push({ x: cx, z: cz, radius: islandR + 0.4 });
+    this.paintPath(edge, 0.24, this.white, Y_MARK);
+    this.paintDashed(dash, 0.16, this.white, Y_MARK, 1.4, 1.4);
+    this.colliders.push({ x: cx, z: cz, radius: r + 0.5 });
   }
 
   private buildScenery(): void {
-    // Trees fringing the lot (outside the tarmac).
     const positions: Array<[number, number]> = [
-      [-105, -40], [-108, 10], [-104, 44], [-70, -60],
-      [-10, -62], [40, -62], [104, -42], [108, 6],
-      [104, 44], [60, 60], [10, 60], [-50, 61],
+      [-100, -40], [-102, 2], [-98, 42], [-50, -56],
+      [0, -58], [50, -56], [98, -42], [102, 4],
+      [98, 44], [50, 56], [-10, 57], [-58, 56],
     ];
     for (const [x, z] of positions) {
       const t = this.factory.buildTree();
@@ -306,17 +282,17 @@ export class Track {
 
   private buildStationMarkers(): void {
     const stations: Array<[string, number, number]> = [
-      ['1', 31, -47],
-      ['2', 2, -47],
-      ['3', -22, -47],
-      ['4', -49, -12],
-      ['5', -10, -10],
-      ['6', -8, 36],
-      ['7', 60, 16],
-      ['8', -85, 40],
-      ['9', -50, 44],
-      ['10', 80, -16],
-      ['11', 55, -34],
+      ['1', 28, -46],
+      ['2', 0, -46],
+      ['3', -28, -46],
+      ['4', -42, -9],
+      ['5', -11, -11],
+      ['6', -42, 33],
+      ['7', ROUNDABOUT.x, ROUNDABOUT.z],
+      ['8', -84, 6],
+      ['9', -70, 46],
+      ['10', 84, -8],
+      ['11', 60, -38],
     ];
     for (const [label, x, z] of stations) {
       const m = this.factory.buildStationMarker(label);
@@ -326,19 +302,74 @@ export class Track {
   }
 
   // ===========================================================================
-  // Painting / construction helpers
+  // Paving helpers (all use the shared asphalt material)
   // ===========================================================================
 
-  /** A flat grass rectangle laid over the tarmac. */
-  private grassPatch(x: number, z: number, halfW: number, halfD: number): void {
-    const m = new Mesh(new PlaneGeometry(halfW * 2, halfD * 2), this.islandGreen);
+  private slab(cx: number, cz: number, hw: number, hd: number): void {
+    const m = new Mesh(new PlaneGeometry(hw * 2, hd * 2), this.asphalt);
     m.rotation.x = -Math.PI / 2;
-    m.position.set(x, 0.012, z);
+    m.position.set(cx, 0, cz);
     m.receiveShadow = true;
     this.root.add(m);
   }
 
-  /** A painted bay (floor tint + outline) of width w (X) and depth d (Z). */
+  private disc(cx: number, cz: number, r: number): void {
+    const m = new Mesh(new CircleGeometry(r, 48), this.asphalt);
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(cx, 0, cz);
+    m.receiveShadow = true;
+    this.root.add(m);
+  }
+
+  private ribbon(points: Vector3[], halfW: number): void {
+    for (let i = 0; i < points.length; i++) {
+      const p0 = points[i];
+      const p1 = points[(i + 1) % points.length];
+      const dx = p1.x - p0.x;
+      const dz = p1.z - p0.z;
+      const len = Math.hypot(dx, dz);
+      if (len < 1e-4) continue;
+      const m = new Mesh(new PlaneGeometry(halfW * 2, len * 1.12), this.asphalt);
+      m.rotation.x = -Math.PI / 2;
+      m.rotation.z = -Math.atan2(dz, dx) + Math.PI / 2;
+      m.position.set((p0.x + p1.x) / 2, 0, (p0.z + p1.z) / 2);
+      m.receiveShadow = true;
+      this.root.add(m);
+    }
+  }
+
+  // ===========================================================================
+  // Marking helpers
+  // ===========================================================================
+
+  private edges(x0: number, z0: number, x1: number, z1: number, halfW: number): void {
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    const len = Math.hypot(dx, dz) || 1;
+    const nx = -dz / len;
+    const nz = dx / len;
+    for (const s of [-1, 1]) {
+      this.lineSeg(x0 + nx * halfW * s, z0 + nz * halfW * s, x1 + nx * halfW * s, z1 + nz * halfW * s, 0.24, this.white);
+    }
+  }
+
+  private dash(x0: number, z0: number, x1: number, z1: number): void {
+    this.paintDashed([new Vector3(x0, 0, z0), new Vector3(x1, 0, z1)], 0.18, this.white, Y_MARK, 2.6, 3.0);
+  }
+
+  private offsetLine(center: Vector3[], off: number): void {
+    const pts: Vector3[] = [];
+    for (let i = 0; i < center.length; i++) {
+      const a = center[Math.max(0, i - 1)];
+      const b = center[Math.min(center.length - 1, i + 1)];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const l = Math.hypot(dx, dz) || 1;
+      pts.push(new Vector3(center[i].x + (-dz / l) * off, 0, center[i].z + (dx / l) * off));
+    }
+    this.paintPath(pts, 0.18, this.white, Y_MARK, false);
+  }
+
   private paintBay(cx: number, cz: number, w: number, d: number, yaw: number): void {
     const lines: Array<[number, number, number, number]> = [
       [-w / 2, -d / 2, w / 2, -d / 2],
@@ -349,53 +380,67 @@ export class Track {
     const c = Math.cos(yaw);
     const s = Math.sin(yaw);
     for (const [x0, z0, x1, z1] of lines) {
-      this.lineSeg(
-        cx + x0 * c - z0 * s,
-        cz + x0 * s + z0 * c,
-        cx + x1 * c - z1 * s,
-        cz + x1 * s + z1 * c,
-        0.14,
-        this.white,
-      );
+      this.lineSeg(cx + x0 * c - z0 * s, cz + x0 * s + z0 * c, cx + x1 * c - z1 * s, cz + x1 * s + z1 * c, 0.14, this.white);
     }
   }
 
-  /** A low raised curb box (width w along X, depth d along Z). */
-  private curb(x: number, z: number, w: number, d: number, yaw: number): void {
-    const m = new Mesh(
-      new BoxGeometry(w, 0.2, d),
-      matte(0xc8c8c8, 0.9),
-    );
+  private curb(x: number, z: number, w: number, d: number, collide: boolean): void {
+    const m = new Mesh(new BoxGeometry(w, 0.2, d), this.curbMat);
     m.position.set(x, 0.1, z);
-    m.rotation.y = yaw;
     m.castShadow = true;
+    m.receiveShadow = true;
+    this.root.add(m);
+    if (collide) {
+      const steps = Math.ceil(Math.max(w, d) / 2);
+      for (let i = 0; i <= steps; i++) {
+        const t = steps === 0 ? 0.5 : i / steps;
+        this.colliders.push({ x: x + (w > d ? (t - 0.5) * w : 0), z: z + (d >= w ? (t - 0.5) * d : 0), radius: 0.4 });
+      }
+    }
+  }
+
+  /** A thin decorative curb following a straight grass-verge edge (no collision). */
+  private curbLine(x0: number, z0: number, x1: number, z1: number): void {
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-4) return;
+    const m = new Mesh(new BoxGeometry(0.3, 0.16, len), this.curbMat);
+    m.rotation.y = -Math.atan2(dz, dx) + Math.PI / 2;
+    m.position.set((x0 + x1) / 2, 0.08, (z0 + z1) / 2);
     m.receiveShadow = true;
     this.root.add(m);
   }
 
-  /** Zebra pedestrian crossing centred at (x,z); `width` spans across, yaw orients it. */
   private crosswalk(x: number, z: number, width: number, yaw: number): void {
     const stripes = 6;
     const gap = width / stripes;
+    const c = Math.cos(yaw);
+    const s = Math.sin(yaw);
     for (let i = 0; i < stripes; i++) {
       const off = -width / 2 + gap / 2 + i * gap;
-      const m = new Mesh(new PlaneGeometry(gap * 0.55, 3.2), this.white);
+      const m = new Mesh(new PlaneGeometry(gap * 0.55, 3.0), this.white);
       m.rotation.x = -Math.PI / 2;
       m.rotation.z = yaw;
-      const c = Math.cos(yaw);
-      const s = Math.sin(yaw);
-      m.position.set(x + off * c, 0.025, z + off * s);
+      m.position.set(x + off * c, Y_ZEBRA, z + off * s);
       this.root.add(m);
     }
   }
 
-  /** A solid stop bar. */
-  private stopLine(x: number, z: number, width: number, yaw: number): void {
+  private stopBar(x: number, z: number, width: number, yaw: number): void {
     const m = new Mesh(new PlaneGeometry(0.5, width), this.white);
     m.rotation.x = -Math.PI / 2;
     m.rotation.z = yaw + Math.PI / 2;
-    m.position.set(x, 0.025, z);
+    m.position.set(x, Y_ZEBRA, z);
     this.root.add(m);
+  }
+
+  private arrow(x: number, z: number, dir: number): void {
+    const len = 1.1;
+    const tx = x + Math.cos(dir) * len;
+    const tz = z + Math.sin(dir) * len;
+    this.lineSeg(tx, tz, x + Math.cos(dir + 2.5) * len, z + Math.sin(dir + 2.5) * len, 0.24, this.white, Y_ARROW);
+    this.lineSeg(tx, tz, x + Math.cos(dir - 2.5) * len, z + Math.sin(dir - 2.5) * len, 0.24, this.white, Y_ARROW);
   }
 
   private cone(x: number, z: number): void {
@@ -405,8 +450,7 @@ export class Track {
     this.colliders.push({ x, z, radius: 0.35 });
   }
 
-  /** Draw a single thin painted segment between two ground points. */
-  private lineSeg(x0: number, z0: number, x1: number, z1: number, thickness: number, mat: Material): void {
+  private lineSeg(x0: number, z0: number, x1: number, z1: number, thickness: number, mat: Material, y = Y_MARK): void {
     const dx = x1 - x0;
     const dz = z1 - z0;
     const len = Math.hypot(dx, dz);
@@ -414,36 +458,26 @@ export class Track {
     const m = new Mesh(new PlaneGeometry(thickness, len), mat);
     m.rotation.x = -Math.PI / 2;
     m.rotation.z = -Math.atan2(dz, dx) + Math.PI / 2;
-    m.position.set((x0 + x1) / 2, 0.02, (z0 + z1) / 2);
+    m.position.set((x0 + x1) / 2, y, (z0 + z1) / 2);
     this.root.add(m);
   }
 
-  /** Paint a continuous line following a polyline path. */
-  private paintPath(points: Vector3[], thickness: number, mat: Material, y: number, open = false): void {
-    const n = open ? points.length - 1 : points.length;
-    for (let i = 0; i < n - (open ? 0 : 1); i++) {
+  private paintPath(points: Vector3[], thickness: number, mat: Material, y: number, closed = true): void {
+    const n = closed ? points.length : points.length - 1;
+    for (let i = 0; i < n; i++) {
       const p0 = points[i];
       const p1 = points[(i + 1) % points.length];
-      const dx = p1.x - p0.x;
-      const dz = p1.z - p0.z;
-      const len = Math.hypot(dx, dz);
-      if (len < 0.001) continue;
-      const m = new Mesh(new PlaneGeometry(thickness, len * 1.05), mat);
-      m.rotation.x = -Math.PI / 2;
-      m.rotation.z = -Math.atan2(dz, dx) + Math.PI / 2;
-      m.position.set((p0.x + p1.x) / 2, y, (p0.z + p1.z) / 2);
-      this.root.add(m);
+      this.lineSeg(p0.x, p0.z, p1.x, p1.z, thickness, mat, y);
     }
   }
 
-  /** Paint a dashed line along a polyline using arc-length spacing. */
   private paintDashed(points: Vector3[], thickness: number, mat: Material, y: number, dash: number, gap: number): void {
     let carry = 0;
     let on = true;
     for (let i = 0; i < points.length - 1; i++) {
       const p0 = points[i];
       const p1 = points[i + 1];
-      let segLen = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+      const segLen = Math.hypot(p1.x - p0.x, p1.z - p0.z);
       if (segLen < 1e-4) continue;
       const ux = (p1.x - p0.x) / segLen;
       const uz = (p1.z - p0.z) / segLen;
@@ -452,11 +486,7 @@ export class Track {
         const remaining = (on ? dash : gap) - carry;
         const step = Math.min(remaining, segLen - cursor);
         if (on && step > 0.05) {
-          const ax = p0.x + ux * cursor;
-          const az = p0.z + uz * cursor;
-          const bx = p0.x + ux * (cursor + step);
-          const bz = p0.z + uz * (cursor + step);
-          this.lineSeg(ax, az, bx, bz, thickness, mat);
+          this.lineSeg(p0.x + ux * cursor, p0.z + uz * cursor, p0.x + ux * (cursor + step), p0.z + uz * (cursor + step), thickness, mat, y);
         }
         cursor += step;
         carry += step;
@@ -466,7 +496,6 @@ export class Track {
         }
       }
     }
-    void y;
   }
 
   nearestCenterlineIndex(p: Vector3): number {
@@ -483,13 +512,19 @@ export class Track {
   }
 }
 
-// --- geometry / texture helpers --------------------------------------------
+// --- helpers ----------------------------------------------------------------
 
 function matte(color: number, roughness: number): MeshStandardMaterial {
   return new MeshStandardMaterial({ color, roughness });
 }
 
-/** Closed clockwise rounded-rectangle path centred at origin (XZ plane). */
+function makeAsphalt(): MeshStandardMaterial {
+  const tex = makeNoiseTexture(0x3b4046, 0x33373c);
+  tex.wrapS = tex.wrapT = RepeatWrapping;
+  tex.repeat.set(8, 8);
+  return new MeshStandardMaterial({ map: tex, roughness: 0.97 });
+}
+
 function roundedRect(hx: number, hz: number, r: number, step = 2): Vector3[] {
   const pts: Vector3[] = [];
   const sx = hx - r;
@@ -501,15 +536,14 @@ function roundedRect(hx: number, hz: number, r: number, step = 2): Vector3[] {
       pts.push(new Vector3(cx + Math.cos(a) * r, 0, cz + Math.sin(a) * r));
     }
   };
-  // top edge (z=-hz), +X
   for (let x = -sx; x <= sx; x += step) pts.push(new Vector3(x, 0, -hz));
-  arc(sx, -sz, -Math.PI / 2, 0); // top-right
-  for (let z = -sz; z <= sz; z += step) pts.push(new Vector3(hx, 0, z)); // right edge
-  arc(sx, sz, 0, Math.PI / 2); // bottom-right
-  for (let x = sx; x >= -sx; x -= step) pts.push(new Vector3(x, 0, hz)); // bottom edge
-  arc(-sx, sz, Math.PI / 2, Math.PI); // bottom-left
-  for (let z = sz; z >= -sz; z -= step) pts.push(new Vector3(-hx, 0, z)); // left edge
-  arc(-sx, -sz, Math.PI, (3 * Math.PI) / 2); // top-left
+  arc(sx, -sz, -Math.PI / 2, 0);
+  for (let z = -sz; z <= sz; z += step) pts.push(new Vector3(hx, 0, z));
+  arc(sx, sz, 0, Math.PI / 2);
+  for (let x = sx; x >= -sx; x -= step) pts.push(new Vector3(x, 0, hz));
+  arc(-sx, sz, Math.PI / 2, Math.PI);
+  for (let z = sz; z >= -sz; z -= step) pts.push(new Vector3(-hx, 0, z));
+  arc(-sx, -sz, Math.PI, (3 * Math.PI) / 2);
   return pts;
 }
 
@@ -520,8 +554,8 @@ function makeNoiseTexture(base: number, dark: number): CanvasTexture {
   ctx.fillStyle = '#' + base.toString(16).padStart(6, '0');
   ctx.fillRect(0, 0, 64, 64);
   ctx.fillStyle = '#' + dark.toString(16).padStart(6, '0');
-  for (let i = 0; i < 220; i++) {
-    ctx.globalAlpha = 0.25 + Math.random() * 0.4;
+  for (let i = 0; i < 200; i++) {
+    ctx.globalAlpha = 0.2 + Math.random() * 0.35;
     ctx.beginPath();
     ctx.arc(Math.random() * 64, Math.random() * 64, Math.random() * 2, 0, Math.PI * 2);
     ctx.fill();
