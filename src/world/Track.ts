@@ -72,6 +72,7 @@ export class Track {
     this.buildPerimeter();
     this.buildCrossroads();
     this.buildVerges();
+    this.buildPadDetails();
     this.buildSerpentine();
     this.buildDiagonalParking();
     this.buildPerpendicularParking();
@@ -151,11 +152,32 @@ export class Track {
     this.crosswalk(-BOX, 0, AHALF * 2 - 1, Math.PI / 2);
     this.crosswalk(BOX, 0, AHALF * 2 - 1, Math.PI / 2);
     this.stopBar(0, -BOX - 1.4, AHALF - 0.5, 0);
+    this.stopBar(0, BOX + 1.4, AHALF - 0.5, 0);
     this.stopBar(BOX + 1.4, 0, AHALF - 0.5, Math.PI / 2);
+    this.stopBar(-BOX - 1.4, 0, AHALF - 0.5, Math.PI / 2);
+
+    // Crossings where the vertical avenue meets the perimeter (top & bottom).
+    this.crosswalk(0, -innerZ + 2, AHALF * 2 - 1, 0);
+    this.crosswalk(0, innerZ - 2, AHALF * 2 - 1, 0);
 
     // Start bar + crossing on the top straight.
     this.lineSeg(-30, -LANE_HZ - PHALF + 0.6, -30, -LANE_HZ + PHALF - 0.6, 0.7, this.white);
     this.crosswalk(-20, -LANE_HZ, PHALF * 2 - 1.5, Math.PI / 2);
+  }
+
+  /** Painted borders framing each pad + a turn-circle exercise. */
+  private buildPadDetails(): void {
+    for (const [cx, cz, hw, hd] of [PAD_TL, PAD_TR, PAD_BL, PAD_BR]) {
+      this.paintBay(cx, cz, (hw - 1.5) * 2, (hd - 1.5) * 2, 0);
+    }
+    // Turn-around circle in the empty right of the bottom-left pad.
+    const circle: Vector3[] = [];
+    const ccx = PAD_BL[0] + PAD_BL[2] - 8;
+    const ccz = PAD_BL[1];
+    for (let a = 0; a <= Math.PI * 2 + 0.01; a += Math.PI / 24) {
+      circle.push(new Vector3(ccx + Math.cos(a) * 6, 0, ccz + Math.sin(a) * 6));
+    }
+    this.paintPath(circle, 0.16, this.white, Y_MARK);
   }
 
   /** Decorative curbs lining the grass verges that frame the central avenues. */
@@ -177,30 +199,35 @@ export class Track {
     const x0 = cx - hw + 4;
     const x1 = cx + hw - 4;
     const amp = 6.5;
-    const halfW = 3.2;
-    const segs = 48;
+    const halfW = 4;
+    const segs = 56;
     const center: Vector3[] = [];
     for (let i = 0; i <= segs; i++) {
       const t = i / segs;
       center.push(new Vector3(x0 + (x1 - x0) * t, 0, cz + Math.sin(t * Math.PI * 2) * amp));
     }
+    // Two solid edge lines forming the corridor, dashed guide down the middle.
     this.offsetLine(center, halfW);
     this.offsetLine(center, -halfW);
-    for (let i = 5; i < center.length; i += 8) this.cone(center[i].x, center[i].z);
+    this.paintDashed(center, 0.14, this.white, Y_MARK, 1.4, 1.6);
+    // Cones to weave through, down the centreline.
+    for (let i = 6; i < center.length - 3; i += 7) this.cone(center[i].x, center[i].z);
   }
 
   private buildDiagonalParking(): void {
-    const [cx, cz, hw, hd] = PAD_TR;
-    const z = cz - hd + 4;
-    const count = 8;
+    const [cx, cz, hw] = PAD_TR;
+    const count = 9;
     const pitch = 4.6;
     const slot = 5.0;
     const a = Math.PI / 4;
     const xStart = cx - hw + 4;
-    this.lineSeg(xStart - 2, z, xStart + (count - 1) * pitch + 3.5, z, 0.2, this.white);
-    for (let i = 0; i < count; i++) {
-      const x = xStart + i * pitch;
-      this.lineSeg(x, z, x + Math.cos(a) * slot, z + Math.sin(a) * slot, 0.16, this.white);
+    // Two echelon rows back-to-back to fill the apron.
+    for (const [z, dir] of [[cz - 7, 1], [cz + 6, -1]] as Array<[number, number]>) {
+      this.lineSeg(xStart - 2, z, xStart + (count - 1) * pitch + 3.5, z, 0.2, this.white);
+      for (let i = 0; i < count; i++) {
+        const x = xStart + i * pitch;
+        this.lineSeg(x, z, x + Math.cos(a) * slot, z + dir * Math.sin(a) * slot, 0.16, this.white);
+      }
     }
   }
 
@@ -236,8 +263,9 @@ export class Track {
   private buildSlalom(): void {
     const [cx, cz, hw] = PAD_BL;
     let i = 0;
-    for (let x = cx - hw + 5; x <= cx + hw - 5; x += 6.5) {
-      this.cone(x, cz - 4 + (i % 2 === 0 ? -1.6 : 1.6));
+    // Denser zig-zag in the left half (the turn-circle occupies the right half).
+    for (let x = cx - hw + 5; x <= cx + 2; x += 4.5) {
+      this.cone(x, cz - 4 + (i % 2 === 0 ? -1.8 : 1.8));
       i++;
     }
   }
@@ -267,9 +295,9 @@ export class Track {
 
   private buildScenery(): void {
     const positions: Array<[number, number]> = [
-      [-100, -40], [-102, 2], [-98, 42], [-50, -56],
-      [0, -58], [50, -56], [98, -42], [102, 4],
-      [98, 44], [50, 56], [-10, 57], [-58, 56],
+      [-110, -46], [-112, 0], [-108, 48], [-58, -62],
+      [0, -64], [58, -62], [108, -48], [112, 2],
+      [108, 50], [58, 62], [-12, 63], [-64, 62],
     ];
     for (const [x, z] of positions) {
       const t = this.factory.buildTree();
@@ -281,22 +309,24 @@ export class Track {
   }
 
   private buildStationMarkers(): void {
+    // Each marker sits on its zone (grey asphalt) so the red pin reads as a label.
     const stations: Array<[string, number, number]> = [
-      ['1', 28, -46],
-      ['2', 0, -46],
-      ['3', -28, -46],
-      ['4', -42, -9],
-      ['5', -11, -11],
-      ['6', -42, 33],
-      ['7', ROUNDABOUT.x, ROUNDABOUT.z],
-      ['8', -84, 6],
-      ['9', -70, 46],
-      ['10', 84, -8],
-      ['11', 60, -38],
+      ['1', -30, -44], // start stalls (top straight)
+      ['2', -12, -44],
+      ['3', 6, -44],
+      ['4', PAD_TL[0], PAD_TL[1]], // serpentine
+      ['5', -12, -12], // crossroads (offset off the zebra)
+      ['6', -54, PAD_BL[1] - 4], // slalom
+      ['7', ROUNDABOUT.x, ROUNDABOUT.z], // roundabout
+      ['8', -30, PAD_BL[1] + PAD_BL[3] - 2.2], // parallel parking
+      ['9', PAD_TR[0] + PAD_TR[2] - 4, -22], // perpendicular parking
+      ['10', PAD_BR[0], PAD_BR[1]], // garage boxes
+      ['11', 44, -27], // diagonal parking
     ];
     for (const [label, x, z] of stations) {
       const m = this.factory.buildStationMarker(label);
       m.position.set(x, 0, z);
+      m.scale.setScalar(0.72);
       this.root.add(m);
     }
   }
